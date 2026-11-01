@@ -1,0 +1,323 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1f7a55">
+<title>QR Inbox</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700&family=IBM+Plex+Sans:wght@400;500&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+:root {
+  --bg: #f3f5f2; --surface: #ffffff; --fg: #16201b; --muted: #5d6b63; --line: #d8dfd9;
+  --accent: #1f7a55; --accent-fg: #ffffff; --danger: #b4382d;
+  --font-display: "Bricolage Grotesque", "Segoe UI", system-ui, sans-serif;
+  --font-body: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, Consolas, monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0f1512; --surface: #18201c; --fg: #e5ece7; --muted: #94a39a; --line: #2a352f;
+    --accent: #3fb282; --accent-fg: #06130d; --danger: #ef7a6e; color-scheme: dark;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.5 var(--font-body); }
+.wrap {
+  max-width: 560px; margin: 0 auto; display: grid; gap: 20px;
+  padding-block: max(24px, env(safe-area-inset-top, 0px)) 48px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+}
+h1 { font-family: var(--font-display); font-size: 30px; margin: 0; letter-spacing: -0.01em; }
+.sub { color: var(--muted); margin: 4px 0 0; }
+.btn {
+  padding: 10px 14px; border-radius: 10px; border: 1px solid var(--line);
+  background: var(--surface); color: var(--fg); font: 500 14px var(--font-body); cursor: pointer;
+}
+.btn-primary {
+  display: flex; align-items: center; justify-content: center; gap: 12px; width: 100%;
+  background: var(--accent); color: var(--accent-fg); border: 0; border-radius: 14px;
+  font: 600 18px var(--font-display); padding: 20px; cursor: pointer;
+}
+button:focus-visible, input:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.row { display: flex; gap: 8px; }
+.row input {
+  flex: 1; min-width: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--surface); color: var(--fg); font: 14px var(--font-mono);
+}
+.viewer { position: relative; border-radius: 14px; overflow: hidden; background: #000; aspect-ratio: 3 / 4; max-height: 60vh; width: 100%; }
+.viewer video { width: 100%; height: 100%; object-fit: cover; display: block; }
+.frame {
+  position: absolute; inset: 18%; border: 3px solid rgba(255,255,255,.85); border-radius: 18px;
+  box-shadow: 0 0 0 100vmax rgba(0,0,0,.35); transition: border-color .15s;
+}
+.frame.hit { border-color: #3fb282; }
+.viewer .stop { position: absolute; right: 12px; bottom: 12px; }
+.status { min-height: 1.5em; margin: 0; color: var(--muted); font-size: 14px; word-break: break-all; }
+.status.ok { color: var(--accent); }
+.status.err { color: var(--danger); }
+.label { font-size: 12px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); margin: 0 0 8px; display: flex; justify-content: space-between; }
+ul { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
+li { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+li.empty { display: block; color: var(--muted); }
+.val { font-family: var(--font-mono); font-size: 13.5px; word-break: break-all; min-width: 0; }
+.val a { color: var(--fg); }
+.meta { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.del { grid-row: 1 / span 2; grid-column: 2; align-self: center; background: none; border: 0; color: var(--muted); cursor: pointer; font-size: 13px; padding: 6px; }
+.del:hover { color: var(--danger); }
+.foot { display: flex; justify-content: space-between; align-items: center; color: var(--muted); font-size: 13px; }
+.link { background: none; border: 0; color: var(--muted); text-decoration: underline; cursor: pointer; font: inherit; padding: 0; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>QR Inbox</h1>
+    <p class="sub">Apunta a un código QR y el enlace se guarda solo.</p>
+  </header>
+
+  <!-- Signed out -->
+  <section id="login" hidden>
+    <form class="row" id="login-form">
+      <input id="email" type="email" placeholder="tu@correo.com" autocomplete="email" required>
+      <button class="btn" type="submit">Entrar</button>
+    </form>
+    <p class="sub">Te llegará un enlace por correo para iniciar sesión.</p>
+  </section>
+
+  <!-- Signed in -->
+  <section id="app" hidden style="display:grid; gap:20px">
+    <button class="btn-primary" id="start" type="button">
+      <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3"/><rect x="8" y="8" width="8" height="8" rx="1"/></svg>
+      Escanear QR
+    </button>
+    <div class="viewer" id="viewer" hidden>
+      <video id="video" playsinline muted></video>
+      <div class="frame" id="frame"></div>
+      <button class="btn stop" id="stop" type="button">Cerrar</button>
+    </div>
+
+    <form class="row" id="manual">
+      <input id="manual-text" type="text" placeholder="…o pega un enlace" autocomplete="off">
+      <button class="btn" type="submit">Guardar</button>
+    </form>
+
+    <p class="status" id="status" role="status"></p>
+
+    <section>
+      <p class="label"><span>Guardados</span><span id="count"></span></p>
+      <ul id="list"><li class="empty">Cargando…</li></ul>
+    </section>
+
+    <div class="foot"><span id="who"></span><button class="link" id="logout" type="button">Cerrar sesión</button></div>
+  </section>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
+<script>
+const SUPABASE_URL = "https://fnvnajrninrahdnlbhac.supabase.co";
+const SUPABASE_KEY = "sb_publishable_5H-MTdhyRh8DBt_siyaIaA_GW5WxwRN";
+const sb = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+
+const $ = (id) => document.getElementById(id);
+const statusEl = $("status");
+
+function setStatus(text, kind) {
+  statusEl.textContent = text;
+  statusEl.className = "status" + (kind ? " " + kind : "");
+}
+
+function isUrl(s) {
+  try { const u = new URL(s); return u.protocol === "http:" || u.protocol === "https:"; } catch { return false; }
+}
+
+/* ---------- Data ---------- */
+
+async function loadList() {
+  const { data, error } = await sb.from("qr_scans")
+    .select("id, text, is_url, source, scanned_at")
+    .order("scanned_at", { ascending: false })
+    .limit(200);
+  if (error) { setStatus("No se pudo cargar la lista.", "err"); return; }
+  render(data);
+}
+
+function render(rows) {
+  const list = $("list");
+  list.replaceChildren();
+  $("count").textContent = rows.length ? String(rows.length) : "";
+  if (!rows.length) {
+    const li = document.createElement("li");
+    li.className = "empty";
+    li.textContent = "Aún no hay nada. Toca «Escanear QR» para guardar el primero.";
+    list.append(li);
+    return;
+  }
+  for (const r of rows) {
+    const li = document.createElement("li");
+    const val = document.createElement("div");
+    val.className = "val";
+    if (r.is_url) {
+      const a = document.createElement("a");
+      a.href = r.text; a.target = "_blank"; a.rel = "noopener noreferrer"; a.textContent = r.text;
+      val.append(a);
+    } else {
+      val.textContent = r.text;
+    }
+    const meta = document.createElement("div");
+    meta.className = "meta";
+    meta.textContent = new Date(r.scanned_at).toLocaleString() + " · " + (r.source === "camera" ? "escaneado" : "pegado");
+    const del = document.createElement("button");
+    del.className = "del"; del.type = "button"; del.textContent = "Borrar";
+    del.addEventListener("click", async () => {
+      del.disabled = true;
+      const { error } = await sb.from("qr_scans").delete().eq("id", r.id);
+      if (error) { del.disabled = false; setStatus("No se pudo borrar.", "err"); return; }
+      loadList();
+    });
+    li.append(val, meta, del);
+    list.append(li);
+  }
+}
+
+async function save(text, source) {
+  text = text.trim();
+  if (!text) return;
+  const { error } = await sb.from("qr_scans").insert({ text, is_url: isUrl(text), source });
+  if (!error) { setStatus("Guardado: " + text, "ok"); loadList(); return; }
+  // 23505 = unique violation: this content is already stored.
+  if (error.code === "23505") { setStatus("Ya estaba guardado: " + text); return; }
+  setStatus("No se pudo guardar: " + error.message, "err");
+}
+
+/* ---------- Live scanner ---------- */
+
+let stream = null, rafId = 0, detector = null, busy = false;
+let lastText = "", lastAt = 0;
+const canvas = document.createElement("canvas");
+const ctx = canvas.getContext("2d", { willReadFrequently: true });
+
+async function getDetector() {
+  if (!("BarcodeDetector" in window)) return null;
+  try {
+    const formats = await BarcodeDetector.getSupportedFormats();
+    return formats.includes("qr_code") ? new BarcodeDetector({ formats: ["qr_code"] }) : null;
+  } catch { return null; }
+}
+
+async function detect(video) {
+  if (detector) {
+    const codes = await detector.detect(video);
+    if (codes.length) return codes[0].rawValue;
+  }
+  // Fallback: decode the central square of the frame with jsQR.
+  const vw = video.videoWidth, vh = video.videoHeight;
+  if (!vw || !vh) return null;
+  const side = Math.min(vw, vh);
+  const size = Math.min(side, 900);
+  canvas.width = size; canvas.height = size;
+  ctx.drawImage(video, (vw - side) / 2, (vh - side) / 2, side, side, 0, 0, size, size);
+  const img = ctx.getImageData(0, 0, size, size);
+  const code = jsQR(img.data, size, size, { inversionAttempts: "attemptBoth" });
+  return code ? code.data : null;
+}
+
+async function tick() {
+  const video = $("video");
+  if (!stream) return;
+  if (!busy && video.readyState >= 2) {
+    busy = true;
+    try {
+      const text = await detect(video);
+      const now = Date.now();
+      // Ignore the same code while it stays in view.
+      if (text && !(text === lastText && now - lastAt < 4000)) {
+        lastText = text; lastAt = now;
+        $("frame").classList.add("hit");
+        if (navigator.vibrate) navigator.vibrate(60);
+        setTimeout(() => $("frame").classList.remove("hit"), 600);
+        await save(text, "camera");
+      } else if (text) {
+        lastAt = now;
+      }
+    } catch { /* a dropped frame is not an error */ }
+    busy = false;
+  }
+  rafId = requestAnimationFrame(tick);
+}
+
+async function startScan() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    setStatus("Este navegador no permite usar la cámara.", "err"); return;
+  }
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+      audio: false,
+    });
+  } catch {
+    setStatus("No se pudo abrir la cámara. Revisa el permiso del navegador.", "err"); return;
+  }
+  detector = detector || await getDetector();
+  const video = $("video");
+  video.srcObject = stream;
+  await video.play();
+  $("viewer").hidden = false;
+  $("start").hidden = true;
+  setStatus("Apunta al código QR…");
+  rafId = requestAnimationFrame(tick);
+}
+
+function stopScan() {
+  cancelAnimationFrame(rafId);
+  if (stream) stream.getTracks().forEach((t) => t.stop());
+  stream = null;
+  $("video").srcObject = null;
+  $("viewer").hidden = true;
+  $("start").hidden = false;
+}
+
+document.addEventListener("visibilitychange", () => { if (document.hidden) stopScan(); });
+
+/* ---------- Auth and wiring ---------- */
+
+function show(session) {
+  $("login").hidden = !!session;
+  $("app").hidden = !session;
+  $("app").style.display = session ? "grid" : "none";
+  if (session) {
+    $("who").textContent = session.user.email;
+    loadList();
+  } else {
+    stopScan();
+  }
+}
+
+$("login-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const email = $("email").value.trim();
+  const redirect = location.origin + location.pathname;
+  const { error } = await sb.auth.signInWithOtp({ email, options: { emailRedirectTo: redirect } });
+  const sub = $("login").querySelector(".sub");
+  sub.textContent = error ? "No se pudo enviar el correo: " + error.message : "Listo. Revisa tu correo y abre el enlace en este mismo navegador.";
+});
+
+$("start").addEventListener("click", startScan);
+$("stop").addEventListener("click", stopScan);
+$("logout").addEventListener("click", () => sb.auth.signOut());
+$("manual").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const input = $("manual-text");
+  const text = input.value;
+  input.value = "";
+  await save(text, "manual");
+});
+
+sb.auth.onAuthStateChange((_event, session) => show(session));
+sb.auth.getSession().then(({ data }) => show(data.session));
+</script>
+</body>
+</html>
