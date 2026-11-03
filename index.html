@@ -85,6 +85,10 @@ li.empty { display: block; color: var(--muted); }
 .memo h2 { font: 600 18px var(--font-display); margin: 0; }
 .memo input[type="month"] { padding: 9px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--fg); font: 14px var(--font-body); }
 .memo .sum { margin: 0; color: var(--muted); font-size: 14px; font-variant-numeric: tabular-nums; }
+.memo .sum a { color: inherit; }
+.hacienda { display: grid; gap: 8px; padding: 12px; border: 1px dashed var(--line); border-radius: 10px; }
+.hacienda[hidden] { display: none; }
+.hacienda .btn { justify-self: start; text-decoration: none; cursor: grab; }
 .opts { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; border: 0; }
 .opts li { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; }
 .opts .big { font: 600 16px var(--font-display); font-variant-numeric: tabular-nums; }
@@ -136,6 +140,14 @@ li.empty { display: block; color: var(--muted); }
 
     <section class="memo">
       <h2>Memo de gasolina</h2>
+      <p class="sum" id="sync-status"></p>
+      <div class="hacienda" id="hacienda" hidden>
+        <p class="sum" id="hacienda-text"></p>
+        <a class="btn" id="bookmarklet" href="#">Capturar facturas</a>
+        <p class="sum">Arrastra este botón a tu barra de favoritos. Luego abre
+          <a href="https://admin.factura.gob.sv/consultaPublica" target="_blank" rel="noopener">admin.factura.gob.sv</a>
+          y toca el favorito: consulta las facturas pendientes y las guarda aquí.</p>
+      </div>
       <input id="memo-month" type="month" aria-label="Mes del memo">
       <p class="sum" id="memo-sum"></p>
       <ol class="opts" id="memo-opts"></ol>
@@ -148,6 +160,7 @@ li.empty { display: block; color: var(--muted); }
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js"></script>
 <script>
 const SUPABASE_URL = "https://fnvnajrninrahdnlbhac.supabase.co";
 const SUPABASE_KEY = "sb_publishable_5H-MTdhyRh8DBt_siyaIaA_GW5WxwRN";
@@ -218,7 +231,7 @@ async function save(text, source) {
   text = text.trim();
   if (!text) return;
   const { error } = await sb.from("qr_scans").insert({ text, is_url: isUrl(text), source });
-  if (!error) { setStatus("Guardado: " + text, "ok"); loadList(); return "ok"; }
+  if (!error) { setStatus("Guardado: " + text, "ok"); loadList(); syncInvoices(); return "ok"; }
   // 23505 = unique violation: this content is already stored.
   if (error.code === "23505") { setStatus("Ya estaba guardado: " + text); return "dup"; }
   setStatus("No se pudo guardar: " + error.message, "err");
@@ -362,7 +375,7 @@ function monthRange(ym) {
 async function loadInvoices(ym) {
   const { from, to } = monthRange(ym);
   const { data, error } = await sb.from("fuel_invoices")
-    .select("fecha, dte, galones, total_pagado")
+    .select("fecha, dte, galones, total_pagado, dte_json, qr_scans(text)")
     .gte("fecha", from).lt("fecha", to)
     .order("fecha").order("dte");
   if (error) throw error;
@@ -432,8 +445,15 @@ async function updateMemoSummary() {
     btn.className = "btn"; btn.type = "button"; btn.textContent = "Generar";
     btn.addEventListener("click", async () => {
       btn.disabled = true;
-      try { await downloadMemo($("memo-month").value, combo); } catch { setStatus("No se pudo generar el memo.", "err"); }
+      btn.textContent = "Generando…";
+      try {
+        await generateAll($("memo-month").value, combo);
+        setStatus("Listo: se descargaron el memo (Excel y PDF) y las facturas en PDF.", "ok");
+      } catch (e) {
+        setStatus(e instanceof Error ? e.message : "No se pudo generar el memo.", "err");
+      }
       btn.disabled = false;
+      btn.textContent = "Generar";
     });
     li.append(big, btn, dtes);
     opts.append(li);
@@ -520,12 +540,335 @@ async function downloadMemo(ym, rows) {
   }
   ws.pageSetup.printArea = `A1:D${s + 1}`;
 
-  const blob = new Blob([await wb.xlsx.writeBuffer()], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+  saveFile(await wb.xlsx.writeBuffer(), `Memo_Gasolina_${fileMonth(ym)}.xlsx`,
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+}
+
+const fileMonth = (ym) => { const n = monthRange(ym).name; return `${n.charAt(0)}${n.slice(1).toLowerCase()}_${ym.slice(0, 4)}`; };
+
+function saveFile(bytes, filename, type) {
   const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = `Memo_Gasolina_${name.charAt(0) + name.slice(1).toLowerCase()}_${ym.slice(0, 4)}.xlsx`;
+  a.href = URL.createObjectURL(new Blob([bytes], { type }));
+  a.download = filename;
   a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+
+async function generateAll(ym, rows) {
+  // Build everything first so a missing invoice stops the run before any download.
+  const invoices = await buildInvoicesPdf(rows);
+  const memo = await buildMemoPdf(ym, rows);
+  await downloadMemo(ym, rows);
+  saveFile(memo, `Memo_Gasolina_${fileMonth(ym)}.pdf`, "application/pdf");
+  saveFile(invoices, `Facturas_Gasolina_${fileMonth(ym)}.pdf`, "application/pdf");
+}
+
+/* ---------- Invoices from scans ---------- */
+
+const HACIENDA_ORIGIN = "https://admin.factura.gob.sv";
+const isHacienda = (text) => /factura\.gob\.sv/i.test(text);
+
+// Codes come from the link text with a regex: some scanned links are malformed ("https:/admin…").
+function haciendaKey(text) {
+  const cod = text.match(/codGen=([0-9a-f-]{36})/i), fecha = text.match(/fechaEmi=(\d{4}-\d{2}-\d{2})/);
+  return cod && fecha ? { codGen: cod[1].toUpperCase(), fecha: fecha[1] } : null;
+}
+
+async function callDte(url, kind) {
+  const { data: { session } } = await sb.auth.getSession();
+  const res = await fetch(`${SUPABASE_URL}/functions/v1/dte`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${session.access_token}`, apikey: SUPABASE_KEY, "Content-Type": "application/json" },
+    body: JSON.stringify({ url, kind }),
+  });
+  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `Error ${res.status}`);
+  return kind === "pdf" ? res.arrayBuffer() : res.json();
+}
+
+// Accepts an issuer DTE or Hacienda's consulta response (which nests the DTE under `documento`).
+function invoiceFromDte(j) {
+  const doc = j.documento ?? j;
+  const id = doc.identificacion ?? {};
+  const items = doc.cuerpoDocumento ?? [];
+  const fuel = items.filter((i) => i.uniMedida === 22); // 22 = galón in Hacienda's unit catalog
+  const galones = Math.round((fuel.length ? fuel : items).reduce((a, i) => a + Number(i.cantidad || 0), 0) * 10000) / 10000;
+  const r = doc.resumen ?? {};
+  const control = id.numeroControl ?? "";
+  const row = {
+    codigo_generacion: (id.codigoGeneracion ?? j.codGen ?? "").toLowerCase(),
+    numero_control: control,
+    fecha: id.fecEmi ?? j.fechaEmi,
+    dte: Number(control.split("-").pop()),
+    galones,
+    total_pagado: Number(r.totalPagar ?? r.montoTotalOperacion),
+  };
+  if (!/^[0-9a-f-]{36}$/.test(row.codigo_generacion) || !row.fecha || !row.dte || !(galones > 0) || !(row.total_pagado >= 0)) {
+    throw new Error("El documento no parece una factura de combustible");
+  }
+  return row;
+}
+
+async function saveInvoice(row, scanId, dteJson) {
+  const { data: { session } } = await sb.auth.getSession();
+  const { error } = await sb.from("fuel_invoices").upsert(
+    { ...row, user_id: session.user.id, scan_id: scanId, dte_json: dteJson },
+    { onConflict: "user_id,codigo_generacion" });
+  if (error) throw error;
+}
+
+// Scans whose invoice is not in the database yet, split by how they are fetched.
+async function pendingScans() {
+  const [scans, invs] = await Promise.all([
+    sb.from("qr_scans").select("id, text").order("scanned_at", { ascending: false }).limit(1000),
+    sb.from("fuel_invoices").select("scan_id, gov:dte_json->>codGen").limit(5000),
+  ]);
+  if (scans.error || invs.error) throw scans.error || invs.error;
+  const withInvoice = new Set(invs.data.map((i) => i.scan_id));
+  const captured = new Set(invs.data.filter((i) => i.gov).map((i) => i.gov.toUpperCase()));
+  const issuer = [], hacienda = [];
+  for (const s of scans.data) {
+    if (isHacienda(s.text)) {
+      const key = haciendaKey(s.text);
+      if (key && !captured.has(key.codGen)) hacienda.push({ ...key, scanId: s.id });
+    } else if (s.text.startsWith("http") && !withInvoice.has(s.id) && !failedScans.has(s.id)) {
+      issuer.push(s);
+    }
+  }
+  return { issuer, hacienda };
+}
+
+const failedScans = new Set(); // not retried again this session
+let syncing = false;
+
+async function syncInvoices() {
+  if (syncing) return;
+  syncing = true;
+  const status = $("sync-status");
+  try {
+    const { issuer, hacienda } = await pendingScans();
+    let added = 0;
+    for (const [i, s] of issuer.entries()) {
+      status.textContent = `Leyendo factura ${i + 1} de ${issuer.length}…`;
+      try {
+        const json = await callDte(s.text, "json");
+        await saveInvoice(invoiceFromDte(json), s.id, json);
+        added++;
+      } catch {
+        failedScans.add(s.id);
+      }
+    }
+    const skipped = issuer.length - added;
+    status.textContent = [added && `${added} facturas nuevas guardadas.`, skipped && `${skipped} escaneos no se pudieron leer.`].filter(Boolean).join(" ");
+    showHaciendaPending(hacienda.length);
+    if (added) updateMemoSummary();
+  } catch {
+    status.textContent = "No se pudieron revisar los escaneos nuevos.";
+  } finally {
+    syncing = false;
+  }
+}
+
+function showHaciendaPending(count) {
+  $("hacienda").hidden = !count;
+  $("hacienda-text").textContent = `${count} ${count === 1 ? "factura" : "facturas"} de Hacienda por capturar.`;
+}
+
+/* ---------- Hacienda capture (bookmarklet) ---------- */
+// Hacienda answers only pages on its own site, so a bookmarklet runs the queries there,
+// one by one and spaced out, and hands the results back to this page through postMessage.
+
+function bookmarkletHref() {
+  const app = location.origin + location.pathname;
+  const src = `(()=>{const A=${JSON.stringify(app)},O=new URL(A).origin;`
+    + `if(location.origin!=="${HACIENDA_ORIGIN}"){alert("Abre primero admin.factura.gob.sv y vuelve a tocar este favorito.");return}`
+    + `const w=window.open(A+"#hacienda","qrinbox-hacienda");if(!w){alert("Permite ventanas emergentes en este sitio.");return}`
+    + `const h=async e=>{if(e.origin!==O||e.source!==w||!e.data||e.data.type!=="hacienda-pending")return;removeEventListener("message",h);const out=[];`
+    + `for(const p of e.data.items){try{const r=await fetch("/prod/consultas/publica/simple/1?codigoGeneracion="+encodeURIComponent(p.codGen)+"&fechaEmi="+encodeURIComponent(p.fecha)+"&ambiente=01");`
+    + `out.push({codGen:p.codGen,data:r.ok?await r.json():null})}catch(x){out.push({codGen:p.codGen,data:null})}await new Promise(r=>setTimeout(r,1500))}`
+    + `w.postMessage({type:"hacienda-results",items:out},O)};addEventListener("message",h)})()`;
+  return "javascript:" + encodeURIComponent(src);
+}
+
+const captureMode = location.hash === "#hacienda" && !!window.opener;
+let capturePending = null;
+
+async function startCapture() {
+  setStatus("Preparando la captura de Hacienda…");
+  const { hacienda } = await pendingScans();
+  if (!hacienda.length) { setStatus("No hay facturas de Hacienda pendientes. Puedes cerrar esta ventana.", "ok"); return; }
+  capturePending = hacienda;
+  window.opener.postMessage({ type: "hacienda-pending", items: hacienda.map(({ codGen, fecha }) => ({ codGen, fecha })) }, HACIENDA_ORIGIN);
+  setStatus(`Consultando ${hacienda.length} facturas en Hacienda, una cada 1.5 segundos…`);
+}
+
+window.addEventListener("message", async (e) => {
+  if (!captureMode || !capturePending || e.origin !== HACIENDA_ORIGIN || e.source !== window.opener) return;
+  if (e.data?.type !== "hacienda-results" || !Array.isArray(e.data.items)) return;
+  const pending = capturePending;
+  capturePending = null;
+  let saved = 0;
+  for (const p of pending) {
+    const j = e.data.items.find((x) => x?.codGen === p.codGen)?.data;
+    if (!j || String(j.codGen).toUpperCase() !== p.codGen) continue;
+    try { await saveInvoice(invoiceFromDte(j), p.scanId, j); saved++; } catch { /* counted below */ }
+  }
+  const missed = pending.length - saved;
+  setStatus(`Hacienda: ${saved} facturas guardadas${missed ? `, ${missed} no se pudieron leer` : ""}. Puedes cerrar esta ventana.`, missed ? "err" : "ok");
+  syncInvoices();
+  updateMemoSummary();
+});
+
+/* ---------- PDFs ---------- */
+
+const MONTH_ABBR = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
+const money = (v) => "$" + Number(v || 0).toFixed(2);
+
+async function buildInvoicesPdf(rows) {
+  const missing = rows.filter((r) => !r.qr_scans?.text || (isHacienda(r.qr_scans.text) && !r.dte_json?.codGen));
+  if (missing.length) {
+    throw new Error(`Faltan datos de DTE ${missing.map((r) => r.dte).join(", ")}. Si son de Hacienda, captúralas con el favorito.`);
+  }
+  const { PDFDocument, StandardFonts } = PDFLib;
+  const out = await PDFDocument.create();
+  const fonts = { regular: await out.embedFont(StandardFonts.Helvetica), bold: await out.embedFont(StandardFonts.HelveticaBold) };
+  for (const r of rows) {
+    if (isHacienda(r.qr_scans.text)) {
+      drawHaciendaPage(out, r.dte_json, fonts);
+      continue;
+    }
+    let bytes;
+    try { bytes = await callDte(r.qr_scans.text, "pdf"); } catch (e) { throw new Error(`No se pudo descargar el PDF del DTE ${r.dte}: ${e.message}`); }
+    const src = await PDFDocument.load(bytes);
+    for (const page of await out.copyPages(src, src.getPageIndices())) out.addPage(page);
+  }
+  return out.save();
+}
+
+// Same fields as Hacienda's public consulta, plus the gallons it leaves out.
+function drawHaciendaPage(pdf, j, { regular, bold }) {
+  const { rgb } = PDFLib;
+  const page = pdf.addPage([612, 792]);
+  const grey = rgb(0.4, 0.4, 0.4), line = rgb(0.85, 0.85, 0.85);
+  const doc = j.documento ?? {}, r = doc.resumen ?? {};
+  const iva = (r.tributos ?? []).find((t) => t.codigo === "20")?.valor;
+  const galones = invoiceFromDte(j).galones;
+
+  page.drawRectangle({ x: 0, y: 736, width: 612, height: 56, color: rgb(0.89, 0.9, 0.95) });
+  page.drawText("Consulta DTE/Evento - Ministerio de Hacienda", { x: 30, y: 758, size: 15, font: bold });
+  const host = "admin.factura.gob.sv";
+  page.drawText(host, { x: 582 - regular.widthOfTextAtSize(host, 9), y: 760, size: 9, font: regular, color: grey });
+
+  const rows = [
+    ["Estado del DTE:", j.estadoDoc],
+    ["Descripción del DTE:", "DTE transmitido y registrado satisfactoriamente en la DGII."],
+    ["Tipo de DTE:", j.tipoDte === "03" ? "COMPROBANTE DE CRÉDITO FISCAL" : j.nombDte],
+    ["Fecha y Hora de Generación:", `${j.fechaEmi} ${j.horaEmi}`],
+    ["Fecha y Hora de Transmisión:", j.fechaProcesado],
+    ["Código de Generación:", j.codGen],
+    ["Sello de Recepción:", j.selloVal],
+    ["Número de Control:", doc.identificacion?.numeroControl],
+    ["Monto Total de la Operación:", money(r.subTotal)],
+    ["IVA de las operaciones:", money(iva)],
+    ["IVA percibido:", money(r.ivaPerci1)],
+    ["IVA retenido:", money(r.ivaRete1)],
+    ["Retención renta:", money(r.reteRenta)],
+    ["Total Valores no Afectos:", money(r.totalNoGravado)],
+    ["Total de Operación:", money(r.montoTotalOperacion)],
+    ["Galones:", galones.toFixed(4)],
+    ["Documento ajustado:", j.ajustes?.length ? "El documento ha sido ajustado" : "El documento no ha sido ajustado"],
+    ["Documento con Evento aplicado:", j.otroEvento?.length ? "SI" : "NO"],
+  ];
+  const top = 712, head = 34, rowH = 24, bottom = top - head - rows.length * rowH - 8;
+  page.drawRectangle({ x: 30, y: top - head, width: 552, height: head, color: rgb(0.96, 0.96, 0.96) });
+  const title = "Resultado de Consulta del DTE";
+  const tx = 306 - bold.widthOfTextAtSize(title, 12) / 2 + 10;
+  page.drawSvgPath("M0 6 L5 11 L15 0", { x: tx - 22, y: top - 11, borderColor: rgb(0.16, 0.65, 0.27), borderWidth: 2.5 });
+  page.drawText(title, { x: tx, y: top - 22, size: 12, font: bold });
+  page.drawLine({ start: { x: 30, y: top - head }, end: { x: 582, y: top - head }, thickness: 0.8, color: line });
+  rows.forEach(([label, value], i) => {
+    const y = top - head - 18 - i * rowH;
+    page.drawText(label, { x: 45, y, size: 10, font: bold });
+    page.drawText(String(value ?? ""), { x: 245, y, size: 10, font: regular });
+  });
+  page.drawRectangle({ x: 30, y: bottom, width: 552, height: top - bottom, borderColor: line, borderWidth: 0.8 });
+  const link = `Consulta pública: ${HACIENDA_ORIGIN}/consultaPublica?ambiente=01&codGen=${j.codGen}&fechaEmi=${j.fechaEmi}`;
+  page.drawText(link, { x: 30, y: bottom - 16, size: 7.5, font: regular, color: grey });
+}
+
+// The memo in the same layout as the Excel, ready to print and sign.
+async function buildMemoPdf(ym, rows) {
+  const { PDFDocument, StandardFonts, rgb } = PDFLib;
+  const pdf = await PDFDocument.create();
+  const page = pdf.addPage([612, 792]);
+  const times = await pdf.embedFont(StandardFonts.TimesRoman);
+  const timesBold = await pdf.embedFont(StandardFonts.TimesRomanBold);
+  const arial = await pdf.embedFont(StandardFonts.Helvetica);
+  const arialBold = await pdf.embedFont(StandardFonts.HelveticaBold);
+  const black = rgb(0, 0, 0), border = { borderColor: black, borderWidth: 0.6 };
+  const total = Math.round(rows.reduce((a, r) => a + r.total_pagado, 0) * 100) / 100;
+  const totalGal = rows.reduce((a, r) => a + r.galones, 0);
+  const center = (text, font, size, x, w, y) => page.drawText(text, { x: x + (w - font.widthOfTextAtSize(text, size)) / 2, y, size, font });
+  const right = (text, font, size, xr, y) => page.drawText(text, { x: xr - font.widthOfTextAtSize(text, size), y, size, font });
+
+  // Column widths follow the Excel (24, 38, 46, 48) scaled to the page.
+  const L = 40, W = [80, 127, 153, 160], X = [L, L + W[0], L + W[0] + W[1], L + W[0] + W[1] + W[2]], R = L + W.reduce((a, b) => a + b);
+
+  page.drawRectangle({ x: L, y: 724, width: R - L, height: 34, ...border });
+  center("MEMORANDUM", timesBold, 22, L, R - L, 733);
+
+  const now = new Date();
+  const info = [["PARA:", MEMO_TO, times], ["DE:", MEMO_FROM, times],
+    ["ASUNTO:", `GASOLINA ${monthRange(ym).name}`, timesBold],
+    ["FECHA:", `${now.getDate()}-${MONTH_ABBR[now.getMonth()]}-${String(now.getFullYear()).slice(2)}`, times]];
+  info.forEach(([label, value, font], i) => {
+    const y = 690 - i * 20;
+    page.drawText(label, { x: L, y, size: 12, font: times });
+    page.drawText(value, { x: X[1] + 4, y, size: 12, font });
+  });
+  try {
+    const logo = await pdf.embedPng(await fetch("logo-alsasa.png").then((r) => r.arrayBuffer()));
+    page.drawImage(logo, { x: X[2] + 30, y: 655, width: 200, height: 54 });
+  } catch { /* the memo is still valid without the logo */ }
+
+  page.drawText("POR:", { x: L, y: 600, size: 12, font: times });
+  page.drawText(amountInWords(total), { x: X[1] + 4, y: 600, size: 12, font: times });
+
+  // Table: header, one row per invoice, a blank row and the totals row.
+  const rowH = Math.min(18, (560 - 200) / (rows.length + 2));
+  let y = 560;
+  page.drawRectangle({ x: L, y: y - 20, width: R - L, height: 20, color: rgb(1, 0, 0), ...border });
+  ["Fecha", "No. Galones", "No. CCF", "TOTAL"].forEach((h, i) => {
+    const text = (font) => font.widthOfTextAtSize(h, 12);
+    page.drawText(h, { x: i === 2 ? X[i] + 8 : X[i] + (W[i] - text(arialBold)) / 2, y: y - 15, size: 12, font: arialBold, color: rgb(1, 1, 1) });
+  });
+  y -= 20;
+  const cells = (yTop) => W.forEach((w, i) => page.drawRectangle({ x: X[i], y: yTop - rowH, width: w, height: rowH, ...border }));
+  const textY = (yTop) => yTop - rowH + (rowH - 9) / 2 + 1;
+  for (const r of rows) {
+    cells(y);
+    const [yy, mm, dd] = r.fecha.split("-");
+    center(`${dd}/${mm}/${yy}`, arial, 11, X[0], W[0], textY(y));
+    center(r.galones.toFixed(3), arialBold, 10, X[1], W[1], textY(y));
+    center(`DTE ${r.dte}`, arialBold, 10, X[2], W[2], textY(y));
+    page.drawText("$", { x: X[3] + 8, y: textY(y), size: 10, font: arialBold });
+    right(r.total_pagado.toFixed(2), arialBold, 10, R - 8, textY(y));
+    y -= rowH;
+  }
+  cells(y); y -= rowH;
+  cells(y);
+  center(totalGal.toFixed(3), arialBold, 10, X[1], W[1], textY(y));
+  page.drawText("TOTAL", { x: X[2] + 8, y: textY(y), size: 10, font: arialBold });
+  page.drawText("$", { x: X[3] + 8, y: textY(y), size: 10, font: arialBold });
+  right(total.toFixed(2), arialBold, 10, R - 8, textY(y));
+  y -= rowH;
+
+  // Room to sign between the table and the signature lines.
+  const sy = Math.max(y - 110, 50);
+  page.drawLine({ start: { x: L + 10, y: sy }, end: { x: L + 170, y: sy }, thickness: 0.6 });
+  page.drawLine({ start: { x: R - 200, y: sy }, end: { x: R - 10, y: sy }, thickness: 0.6 });
+  center("SOLICITADO", times, 12, L + 10, 160, sy - 16);
+  center("AUTORIZADO", times, 12, R - 200, 190, sy - 16);
+  return pdf.save();
 }
 
 {
@@ -535,6 +878,11 @@ async function downloadMemo(ym, rows) {
   $("memo-month").value = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
 }
 $("memo-month").addEventListener("change", updateMemoSummary);
+$("bookmarklet").href = bookmarkletHref();
+$("bookmarklet").addEventListener("click", (e) => {
+  e.preventDefault();
+  setStatus("Este botón se usa desde tus favoritos estando en admin.factura.gob.sv.");
+});
 
 /* ---------- Auth and wiring ---------- */
 
@@ -546,6 +894,8 @@ function show(session) {
     $("who").textContent = session.user.email;
     loadList();
     updateMemoSummary();
+    if (captureMode) startCapture().catch(() => setStatus("No se pudo preparar la captura.", "err"));
+    else syncInvoices();
   } else {
     stopScan();
   }
