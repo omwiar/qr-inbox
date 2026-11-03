@@ -81,6 +81,10 @@ li.empty { display: block; color: var(--muted); }
 .del { grid-row: 1 / span 2; grid-column: 2; align-self: center; background: none; border: 0; color: var(--muted); cursor: pointer; font-size: 13px; padding: 6px; }
 .del:hover { color: var(--danger); }
 .foot { display: flex; justify-content: space-between; align-items: center; color: var(--muted); font-size: 13px; }
+.memo { display: grid; gap: 10px; padding: 16px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); }
+.memo h2 { font: 600 18px var(--font-display); margin: 0; }
+.memo input[type="month"] { padding: 9px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--fg); font: 14px var(--font-body); }
+.memo .sum { margin: 0; color: var(--muted); font-size: 14px; font-variant-numeric: tabular-nums; }
 .link { background: none; border: 0; color: var(--muted); text-decoration: underline; cursor: pointer; font: inherit; padding: 0; }
 </style>
 </head>
@@ -125,12 +129,22 @@ li.empty { display: block; color: var(--muted); }
       <ul id="list"><li class="empty">Cargando…</li></ul>
     </section>
 
+    <section class="memo">
+      <h2>Memo de gasolina</h2>
+      <div class="row">
+        <input id="memo-month" type="month" aria-label="Mes del memo">
+        <button class="btn" id="memo-dl" type="button">Descargar Excel</button>
+      </div>
+      <p class="sum" id="memo-sum"></p>
+    </section>
+
     <div class="foot"><span id="who"></span><button class="link" id="logout" type="button">Cerrar sesión</button></div>
   </section>
 </div>
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js"></script>
 <script>
 const SUPABASE_URL = "https://fnvnajrninrahdnlbhac.supabase.co";
 const SUPABASE_KEY = "sb_publishable_5H-MTdhyRh8DBt_siyaIaA_GW5WxwRN";
@@ -313,6 +327,165 @@ function stopScan() {
 
 document.addEventListener("visibilitychange", () => { if (document.hidden) stopScan(); });
 
+/* ---------- Fuel memo (Excel) ---------- */
+
+const MEMO_TO = "LIC.EDWIN GARCIA";
+const MEMO_FROM = "OMAR ARIAS";
+const MONTHS = ["ENERO", "FEBRERO", "MARZO", "ABRIL", "MAYO", "JUNIO", "JULIO", "AGOSTO", "SEPTIEMBRE", "OCTUBRE", "NOVIEMBRE", "DICIEMBRE"];
+const UNITS = "CERO UN DOS TRES CUATRO CINCO SEIS SIETE OCHO NUEVE DIEZ ONCE DOCE TRECE CATORCE QUINCE DIECISEIS DIECISIETE DIECIOCHO DIECINUEVE VEINTE VEINTIUN VEINTIDOS VEINTITRES VEINTICUATRO VEINTICINCO VEINTISEIS VEINTISIETE VEINTIOCHO VEINTINUEVE".split(" ");
+const TENS = ["", "", "", "TREINTA", "CUARENTA", "CINCUENTA", "SESENTA", "SETENTA", "OCHENTA", "NOVENTA"];
+const HUNDREDS = ["", "CIENTO", "DOSCIENTOS", "TRESCIENTOS", "CUATROCIENTOS", "QUINIENTOS", "SEISCIENTOS", "SETECIENTOS", "OCHOCIENTOS", "NOVECIENTOS"];
+
+function inWords(n) {
+  if (n < 30) return UNITS[n];
+  if (n < 100) return TENS[Math.floor(n / 10)] + (n % 10 ? " Y " + UNITS[n % 10] : "");
+  if (n === 100) return "CIEN";
+  if (n < 1000) return HUNDREDS[Math.floor(n / 100)] + (n % 100 ? " " + inWords(n % 100) : "");
+  const k = Math.floor(n / 1000);
+  return (k === 1 ? "MIL" : inWords(k) + " MIL") + (n % 1000 ? " " + inWords(n % 1000) : "");
+}
+
+function amountInWords(total) {
+  const cents = Math.round(total * 100);
+  return `${inWords(Math.floor(cents / 100))} DOLARES ${String(cents % 100).padStart(2, "0")}/100`;
+}
+
+function monthRange(ym) {
+  const [y, m] = ym.split("-").map(Number);
+  const next = m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, "0")}`;
+  return { from: `${ym}-01`, to: `${next}-01`, name: MONTHS[m - 1] };
+}
+
+async function loadInvoices(ym) {
+  const { from, to } = monthRange(ym);
+  const { data, error } = await sb.from("fuel_invoices")
+    .select("fecha, dte, galones, total_pagado")
+    .gte("fecha", from).lt("fecha", to)
+    .order("fecha").order("dte");
+  if (error) throw error;
+  return data.map((r) => ({ ...r, galones: Number(r.galones), total_pagado: Number(r.total_pagado) }));
+}
+
+async function updateMemoSummary() {
+  const sum = $("memo-sum");
+  sum.textContent = "Cargando…";
+  try {
+    const rows = await loadInvoices($("memo-month").value);
+    const gal = rows.reduce((a, r) => a + r.galones, 0);
+    const tot = rows.reduce((a, r) => a + r.total_pagado, 0);
+    sum.textContent = rows.length
+      ? `${rows.length} facturas · ${gal.toFixed(2)} galones · $${tot.toFixed(2)}`
+      : "No hay facturas en ese mes.";
+    $("memo-dl").disabled = !rows.length;
+  } catch {
+    sum.textContent = "No se pudieron cargar las facturas.";
+  }
+}
+
+async function downloadMemo() {
+  const ym = $("memo-month").value;
+  const { name } = monthRange(ym);
+  const rows = await loadInvoices(ym);
+  if (!rows.length) return;
+  const totalGal = rows.reduce((a, r) => a + r.galones, 0);
+  const total = Math.round(rows.reduce((a, r) => a + r.total_pagado, 0) * 100) / 100;
+
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet(name.charAt(0) + name.slice(1).toLowerCase(), {
+    pageSetup: { orientation: "portrait", fitToPage: true, fitToWidth: 1, fitToHeight: 1 },
+  });
+  ws.columns = [{ width: 24 }, { width: 38 }, { width: 46 }, { width: 48 }];
+  const tnr = (o = {}) => ({ name: "Times New Roman", size: 14, ...o });
+  const arial = (o = {}) => ({ name: "Arial", size: 12, bold: true, ...o });
+  const thin = { style: "thin" };
+  const box = { top: thin, left: thin, bottom: thin, right: thin };
+  const acct = '_("$"* #,##0.00_);_("$"* (#,##0.00);_("$"* "-"??_);_(@_)';
+
+  ws.mergeCells("A2:D2");
+  Object.assign(ws.getCell("A2"), { value: "MEMORANDUM", font: tnr({ size: 24, bold: true }), alignment: { horizontal: "center", vertical: "middle" } });
+  ws.getRow(2).height = 36;
+  ["A2", "B2", "C2", "D2"].forEach((c) => (ws.getCell(c).border = box));
+
+  const head = [[4, "PARA:", MEMO_TO, false], [5, "DE:", MEMO_FROM, false], [6, "ASUNTO:", `GASOLINA ${name}`, true]];
+  for (const [r, label, value, bold] of head) {
+    Object.assign(ws.getCell(`A${r}`), { value: label, font: tnr() });
+    Object.assign(ws.getCell(`B${r}`), { value, font: tnr({ bold }) });
+  }
+  const now = new Date();
+  ws.getCell("A7").value = "FECHA:"; ws.getCell("A7").font = tnr();
+  Object.assign(ws.getCell("B7"), {
+    value: new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())),
+    numFmt: "d-mmm-yy", font: tnr(), alignment: { horizontal: "left" },
+  });
+
+  try {
+    const logo = await fetch("logo-alsasa.png").then((r) => { if (!r.ok) throw 0; return r.arrayBuffer(); });
+    ws.addImage(wb.addImage({ buffer: logo, extension: "png" }), { tl: { col: 2, row: 3 }, ext: { width: 300, height: 81 } });
+  } catch { /* the memo is still valid without the logo */ }
+
+  Object.assign(ws.getCell("A13"), { value: "POR:", font: tnr() });
+  Object.assign(ws.getCell("B13"), { value: amountInWords(total), font: tnr() });
+
+  ["Fecha", "No. Galones", "No. CCF", "TOTAL"].forEach((h, i) => {
+    Object.assign(ws.getRow(15).getCell(i + 1), {
+      value: h, border: box, font: arial({ size: 14, color: { argb: "FFFFFFFF" } }),
+      fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFFF0000" } },
+      alignment: { horizontal: i === 2 ? "left" : "center", vertical: "middle" },
+    });
+  });
+  ws.getRow(15).height = 24;
+
+  const first = 16, last = first + rows.length - 1;
+  rows.forEach((r, i) => {
+    const row = ws.getRow(first + i);
+    const center = { horizontal: "center", vertical: "middle" };
+    Object.assign(row.getCell(1), { value: new Date(r.fecha + "T00:00:00Z"), numFmt: "dd/mm/yyyy", font: { name: "Arial", size: 14 }, alignment: center });
+    Object.assign(row.getCell(2), { value: r.galones, numFmt: "0.000", font: arial(), alignment: center });
+    Object.assign(row.getCell(3), { value: `DTE ${r.dte}`, font: arial(), alignment: center });
+    Object.assign(row.getCell(4), { value: r.total_pagado, numFmt: acct, font: arial() });
+  });
+  const totRow = last + 2;
+  for (let r = first; r <= totRow; r++) {
+    ws.getRow(r).height = 22;
+    for (let c = 1; c <= 4; c++) ws.getRow(r).getCell(c).border = box;
+  }
+  Object.assign(ws.getCell(`B${totRow}`), {
+    value: { formula: `SUM(B${first}:B${last})`, result: totalGal },
+    numFmt: "0.000", font: arial(), alignment: { horizontal: "center" },
+  });
+  Object.assign(ws.getCell(`C${totRow}`), { value: "TOTAL", font: arial() });
+  Object.assign(ws.getCell(`D${totRow}`), {
+    value: { formula: `SUM(D${first}:D${last})`, result: total }, numFmt: acct, font: arial(),
+  });
+
+  const s = totRow + 4;
+  for (const [cell, value] of [[`A${s}`, "_______________"], [`D${s}`, "______________________"], [`A${s + 1}`, "SOLICITADO"], [`D${s + 1}`, "AUTORIZADO"]]) {
+    Object.assign(ws.getCell(cell), { value, font: tnr(), alignment: { horizontal: "center" } });
+  }
+  ws.pageSetup.printArea = `A1:D${s + 1}`;
+
+  const blob = new Blob([await wb.xlsx.writeBuffer()], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `Memo_Gasolina_${name.charAt(0) + name.slice(1).toLowerCase()}_${ym.slice(0, 4)}.xlsx`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+{
+  // Default to the previous month: the memo is usually filed after the month closes.
+  const d = new Date();
+  d.setDate(1); d.setMonth(d.getMonth() - 1);
+  $("memo-month").value = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+}
+$("memo-month").addEventListener("change", updateMemoSummary);
+$("memo-dl").addEventListener("click", async () => {
+  const btn = $("memo-dl");
+  btn.disabled = true;
+  try { await downloadMemo(); } catch { setStatus("No se pudo generar el memo.", "err"); }
+  btn.disabled = false;
+});
+
 /* ---------- Auth and wiring ---------- */
 
 function show(session) {
@@ -322,6 +495,7 @@ function show(session) {
   if (session) {
     $("who").textContent = session.user.email;
     loadList();
+    updateMemoSummary();
   } else {
     stopScan();
   }
