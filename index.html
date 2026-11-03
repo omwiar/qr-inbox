@@ -85,6 +85,11 @@ li.empty { display: block; color: var(--muted); }
 .memo h2 { font: 600 18px var(--font-display); margin: 0; }
 .memo input[type="month"] { padding: 9px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--fg); font: 14px var(--font-body); }
 .memo .sum { margin: 0; color: var(--muted); font-size: 14px; font-variant-numeric: tabular-nums; }
+.opts { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; border: 0; }
+.opts li { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; }
+.opts .big { font: 600 16px var(--font-display); font-variant-numeric: tabular-nums; }
+.opts .dtes { grid-column: 1; color: var(--muted); font: 12px var(--font-mono); word-break: break-word; }
+.opts .btn { grid-row: 1 / span 2; grid-column: 2; align-self: center; }
 .link { background: none; border: 0; color: var(--muted); text-decoration: underline; cursor: pointer; font: inherit; padding: 0; }
 </style>
 </head>
@@ -131,11 +136,9 @@ li.empty { display: block; color: var(--muted); }
 
     <section class="memo">
       <h2>Memo de gasolina</h2>
-      <div class="row">
-        <input id="memo-month" type="month" aria-label="Mes del memo">
-        <button class="btn" id="memo-dl" type="button">Descargar Excel</button>
-      </div>
+      <input id="memo-month" type="month" aria-label="Mes del memo">
       <p class="sum" id="memo-sum"></p>
+      <ol class="opts" id="memo-opts"></ol>
     </section>
 
     <div class="foot"><span id="who"></span><button class="link" id="logout" type="button">Cerrar sesión</button></div>
@@ -366,26 +369,79 @@ async function loadInvoices(ym) {
   return data.map((r) => ({ ...r, galones: Number(r.galones), total_pagado: Number(r.total_pagado) }));
 }
 
+const GALLON_LIMIT = 60.05;
+const MAX_INVOICES = 20; // 2^20 subsets is still instant; more would freeze the page
+
+// The `count` subsets with the most gallons without passing `limit`; ties go to the larger amount.
+function bestCombos(rows, limit, count) {
+  const n = rows.length;
+  const gal = rows.map((r) => Math.round(r.galones * 10000));
+  const amt = rows.map((r) => Math.round(r.total_pagado * 100));
+  const cap = Math.round(limit * 10000);
+  const sumG = new Int32Array(1 << n), sumA = new Int32Array(1 << n);
+  const best = [];
+  for (let mask = 1; mask < 1 << n; mask++) {
+    const low = mask & -mask, i = 31 - Math.clz32(low), rest = mask ^ low;
+    sumG[mask] = sumG[rest] + gal[i];
+    sumA[mask] = sumA[rest] + amt[i];
+    if (sumG[mask] > cap) continue;
+    const worst = best[best.length - 1];
+    if (best.length === count && (sumG[mask] < worst.g || (sumG[mask] === worst.g && sumA[mask] <= worst.a))) continue;
+    best.push({ mask, g: sumG[mask], a: sumA[mask] });
+    best.sort((x, y) => y.g - x.g || y.a - x.a);
+    if (best.length > count) best.pop();
+  }
+  return best.map((b) => rows.filter((_, i) => b.mask & (1 << i)));
+}
+
+let memoRequest = 0;
+
 async function updateMemoSummary() {
-  const sum = $("memo-sum");
+  const sum = $("memo-sum"), opts = $("memo-opts");
+  const request = ++memoRequest;
   sum.textContent = "Cargando…";
+  opts.replaceChildren();
+  let rows;
   try {
-    const rows = await loadInvoices($("memo-month").value);
-    const gal = rows.reduce((a, r) => a + r.galones, 0);
-    const tot = rows.reduce((a, r) => a + r.total_pagado, 0);
-    sum.textContent = rows.length
-      ? `${rows.length} facturas · ${gal.toFixed(2)} galones · $${tot.toFixed(2)}`
-      : "No hay facturas en ese mes.";
-    $("memo-dl").disabled = !rows.length;
+    rows = await loadInvoices($("memo-month").value);
   } catch {
-    sum.textContent = "No se pudieron cargar las facturas.";
+    if (request === memoRequest) sum.textContent = "No se pudieron cargar las facturas.";
+    return;
+  }
+  // A newer month was picked while this one loaded.
+  if (request !== memoRequest) return;
+  const gal = rows.reduce((a, r) => a + r.galones, 0);
+  const tot = rows.reduce((a, r) => a + r.total_pagado, 0);
+  if (!rows.length) { sum.textContent = "No hay facturas en ese mes."; return; }
+  sum.textContent = `${rows.length} facturas en el mes · ${gal.toFixed(3)} galones · $${tot.toFixed(2)}. Mejores combinaciones hasta ${GALLON_LIMIT} galones:`;
+  if (rows.length > MAX_INVOICES) {
+    sum.textContent += ` hay más de ${MAX_INVOICES} facturas, demasiadas para probar todas las combinaciones.`;
+    return;
+  }
+  for (const combo of bestCombos(rows, GALLON_LIMIT, 3)) {
+    const g = combo.reduce((a, r) => a + r.galones, 0);
+    const t = combo.reduce((a, r) => a + r.total_pagado, 0);
+    const li = document.createElement("li");
+    const big = document.createElement("div");
+    big.className = "big";
+    big.textContent = `${g.toFixed(3)} gal · $${t.toFixed(2)} · ${combo.length} facturas`;
+    const dtes = document.createElement("div");
+    dtes.className = "dtes";
+    dtes.textContent = "DTE " + combo.map((r) => r.dte).join(", ");
+    const btn = document.createElement("button");
+    btn.className = "btn"; btn.type = "button"; btn.textContent = "Generar";
+    btn.addEventListener("click", async () => {
+      btn.disabled = true;
+      try { await downloadMemo($("memo-month").value, combo); } catch { setStatus("No se pudo generar el memo.", "err"); }
+      btn.disabled = false;
+    });
+    li.append(big, btn, dtes);
+    opts.append(li);
   }
 }
 
-async function downloadMemo() {
-  const ym = $("memo-month").value;
+async function downloadMemo(ym, rows) {
   const { name } = monthRange(ym);
-  const rows = await loadInvoices(ym);
   if (!rows.length) return;
   const totalGal = rows.reduce((a, r) => a + r.galones, 0);
   const total = Math.round(rows.reduce((a, r) => a + r.total_pagado, 0) * 100) / 100;
@@ -458,7 +514,7 @@ async function downloadMemo() {
     value: { formula: `SUM(D${first}:D${last})`, result: total }, numFmt: acct, font: arial(),
   });
 
-  const s = totRow + 4;
+  const s = totRow + 8;
   for (const [cell, value] of [[`A${s}`, "_______________"], [`D${s}`, "______________________"], [`A${s + 1}`, "SOLICITADO"], [`D${s + 1}`, "AUTORIZADO"]]) {
     Object.assign(ws.getCell(cell), { value, font: tnr(), alignment: { horizontal: "center" } });
   }
@@ -479,12 +535,6 @@ async function downloadMemo() {
   $("memo-month").value = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
 }
 $("memo-month").addEventListener("change", updateMemoSummary);
-$("memo-dl").addEventListener("click", async () => {
-  const btn = $("memo-dl");
-  btn.disabled = true;
-  try { await downloadMemo(); } catch { setStatus("No se pudo generar el memo.", "err"); }
-  btn.disabled = false;
-});
 
 /* ---------- Auth and wiring ---------- */
 
