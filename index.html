@@ -383,6 +383,7 @@ async function loadInvoices(ym) {
 }
 
 const GALLON_LIMIT = 60.05;
+const COMBO_COUNT = 6;
 const MAX_INVOICES = 20; // 2^20 subsets is still instant; more would freeze the page
 
 // The `count` subsets with the most gallons without passing `limit`; ties go to the larger amount.
@@ -426,12 +427,12 @@ async function updateMemoSummary() {
   const gal = rows.reduce((a, r) => a + r.galones, 0);
   const tot = rows.reduce((a, r) => a + r.total_pagado, 0);
   if (!rows.length) { sum.textContent = "No hay facturas en ese mes."; return; }
-  sum.textContent = `${rows.length} facturas en el mes · ${gal.toFixed(3)} galones · $${tot.toFixed(2)}. Mejores combinaciones hasta ${GALLON_LIMIT} galones:`;
+  sum.textContent = `${rows.length} facturas en el mes · ${gal.toFixed(3)} galones · $${tot.toFixed(2)}. Las ${COMBO_COUNT} combinaciones más cercanas a ${GALLON_LIMIT} galones:`;
   if (rows.length > MAX_INVOICES) {
     sum.textContent += ` hay más de ${MAX_INVOICES} facturas, demasiadas para probar todas las combinaciones.`;
     return;
   }
-  for (const combo of bestCombos(rows, GALLON_LIMIT, 3)) {
+  for (const combo of bestCombos(rows, GALLON_LIMIT, COMBO_COUNT)) {
     const g = combo.reduce((a, r) => a + r.galones, 0);
     const t = combo.reduce((a, r) => a + r.total_pagado, 0);
     const li = document.createElement("li");
