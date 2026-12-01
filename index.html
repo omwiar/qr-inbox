@@ -86,6 +86,9 @@ li.empty { display: block; color: var(--muted); }
 .memo input[type="month"] { padding: 9px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--fg); font: 14px var(--font-body); }
 .memo .sum { margin: 0; color: var(--muted); font-size: 14px; font-variant-numeric: tabular-nums; }
 .memo .sum a { color: inherit; }
+.warn { margin: 0; padding: 10px 12px; border-radius: 10px; font-size: 14px; color: #6b4a00; background: #fff3cd; border: 1px solid #f0d58a; }
+.warn[hidden] { display: none; }
+@media (prefers-color-scheme: dark) { .warn { color: #f3d58a; background: #3a2f12; border-color: #6b5520; } }
 .hacienda { display: grid; gap: 8px; padding: 12px; border: 1px dashed var(--line); border-radius: 10px; }
 .hacienda[hidden] { display: none; }
 .hacienda .btn { justify-self: start; text-decoration: none; cursor: grab; }
@@ -149,6 +152,7 @@ li.empty { display: block; color: var(--muted); }
           y toca el favorito: consulta las facturas pendientes y las guarda aquí.</p>
       </div>
       <input id="memo-month" type="month" aria-label="Mes del memo">
+      <p class="warn" id="memo-warn" role="alert" hidden></p>
       <p class="sum" id="memo-sum"></p>
       <ol class="opts" id="memo-opts"></ol>
     </section>
@@ -341,7 +345,11 @@ function stopScan() {
   $("start").hidden = false;
 }
 
-document.addEventListener("visibilitychange", () => { if (document.hidden) stopScan(); });
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) { stopScan(); return; }
+  // Coming back from the Hacienda capture window: refresh what is still missing.
+  if (!$("app").hidden && !captureMode) { syncInvoices(); updateMemoSummary(); }
+});
 
 /* ---------- Fuel memo (Excel) ---------- */
 
@@ -410,20 +418,33 @@ function bestCombos(rows, limit, count) {
 
 let memoRequest = 0;
 
+// Hacienda scans of the selected month that are not invoices yet: the memo would leave them out.
+function showMonthPending(pending) {
+  const warn = $("memo-warn");
+  warn.hidden = !pending.length;
+  if (!pending.length) return;
+  const dates = [...new Set(pending.map((p) => p.fecha.split("-").reverse().join("/")))].sort().join(", ");
+  warn.textContent = pending.length === 1
+    ? `Falta 1 factura de Hacienda de este mes (${dates}). Captúrala con el favorito «Capturar facturas» antes de generar el memo.`
+    : `Faltan ${pending.length} facturas de Hacienda de este mes (${dates}). Captúralas con el favorito «Capturar facturas» antes de generar el memo.`;
+}
+
 async function updateMemoSummary() {
   const sum = $("memo-sum"), opts = $("memo-opts");
   const request = ++memoRequest;
+  const ym = $("memo-month").value;
   sum.textContent = "Cargando…";
   opts.replaceChildren();
-  let rows;
+  let rows, pending;
   try {
-    rows = await loadInvoices($("memo-month").value);
+    [rows, { hacienda: pending }] = await Promise.all([loadInvoices(ym), pendingScans()]);
   } catch {
     if (request === memoRequest) sum.textContent = "No se pudieron cargar las facturas.";
     return;
   }
   // A newer month was picked while this one loaded.
   if (request !== memoRequest) return;
+  showMonthPending(pending.filter((p) => p.fecha.startsWith(ym)));
   const gal = rows.reduce((a, r) => a + r.galones, 0);
   const tot = rows.reduce((a, r) => a + r.total_pagado, 0);
   if (!rows.length) { sum.textContent = "No hay facturas en ese mes."; return; }
