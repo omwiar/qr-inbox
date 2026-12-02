@@ -470,7 +470,7 @@ async function updateMemoSummary() {
       btn.textContent = "Generando…";
       try {
         await generateAll($("memo-month").value, combo);
-        setStatus("Listo: se descargaron el memo (Excel y PDF) y las facturas en PDF.", "ok");
+        setStatus("Listo: se descargaron el memo en Excel y un PDF con el memo y las facturas.", "ok");
       } catch (e) {
         setStatus(e instanceof Error ? e.message : "No se pudo generar el memo.", "err");
       }
@@ -492,43 +492,44 @@ async function downloadMemo(ym, rows) {
   const ws = wb.addWorksheet(name.charAt(0) + name.slice(1).toLowerCase(), {
     pageSetup: { orientation: "portrait", fitToPage: true, fitToWidth: 1, fitToHeight: 1 },
   });
-  ws.columns = [{ width: 24 }, { width: 38 }, { width: 46 }, { width: 48 }];
+  // Column A numbers the invoices so the paper copies can be filed in the same order.
+  ws.columns = [{ width: 7 }, { width: 22 }, { width: 34 }, { width: 42 }, { width: 44 }];
   const tnr = (o = {}) => ({ name: "Times New Roman", size: 14, ...o });
   const arial = (o = {}) => ({ name: "Arial", size: 12, bold: true, ...o });
   const thin = { style: "thin" };
   const box = { top: thin, left: thin, bottom: thin, right: thin };
   const acct = '_("$"* #,##0.00_);_("$"* (#,##0.00);_("$"* "-"??_);_(@_)';
 
-  ws.mergeCells("A2:D2");
+  ws.mergeCells("A2:E2");
   Object.assign(ws.getCell("A2"), { value: "MEMORANDUM", font: tnr({ size: 24, bold: true }), alignment: { horizontal: "center", vertical: "middle" } });
   ws.getRow(2).height = 36;
-  ["A2", "B2", "C2", "D2"].forEach((c) => (ws.getCell(c).border = box));
+  ["A2", "B2", "C2", "D2", "E2"].forEach((c) => (ws.getCell(c).border = box));
 
   const head = [[4, "PARA:", MEMO_TO, false], [5, "DE:", MEMO_FROM, false], [6, "ASUNTO:", `GASOLINA ${name}`, true]];
   for (const [r, label, value, bold] of head) {
     Object.assign(ws.getCell(`A${r}`), { value: label, font: tnr() });
-    Object.assign(ws.getCell(`B${r}`), { value, font: tnr({ bold }) });
+    Object.assign(ws.getCell(`C${r}`), { value, font: tnr({ bold }) });
   }
   const now = new Date();
   ws.getCell("A7").value = "FECHA:"; ws.getCell("A7").font = tnr();
-  Object.assign(ws.getCell("B7"), {
+  Object.assign(ws.getCell("C7"), {
     value: new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())),
     numFmt: "d-mmm-yy", font: tnr(), alignment: { horizontal: "left" },
   });
 
   try {
     const logo = await fetch("logo-alsasa.png").then((r) => { if (!r.ok) throw 0; return r.arrayBuffer(); });
-    ws.addImage(wb.addImage({ buffer: logo, extension: "png" }), { tl: { col: 2, row: 3 }, ext: { width: 300, height: 81 } });
+    ws.addImage(wb.addImage({ buffer: logo, extension: "png" }), { tl: { col: 3, row: 3 }, ext: { width: 300, height: 81 } });
   } catch { /* the memo is still valid without the logo */ }
 
   Object.assign(ws.getCell("A13"), { value: "POR:", font: tnr() });
-  Object.assign(ws.getCell("B13"), { value: amountInWords(total), font: tnr() });
+  Object.assign(ws.getCell("C13"), { value: amountInWords(total), font: tnr() });
 
-  ["Fecha", "No. Galones", "No. CCF", "TOTAL"].forEach((h, i) => {
+  ["No.", "Fecha", "No. Galones", "No. CCF", "TOTAL"].forEach((h, i) => {
     Object.assign(ws.getRow(15).getCell(i + 1), {
       value: h, border: box, font: arial({ size: 14, color: { argb: "FFFFFFFF" } }),
       fill: { type: "pattern", pattern: "solid", fgColor: { argb: "FFFF0000" } },
-      alignment: { horizontal: i === 2 ? "left" : "center", vertical: "middle" },
+      alignment: { horizontal: i === 3 ? "left" : "center", vertical: "middle" },
     });
   });
   ws.getRow(15).height = 24;
@@ -537,30 +538,32 @@ async function downloadMemo(ym, rows) {
   rows.forEach((r, i) => {
     const row = ws.getRow(first + i);
     const center = { horizontal: "center", vertical: "middle" };
-    Object.assign(row.getCell(1), { value: new Date(r.fecha + "T00:00:00Z"), numFmt: "dd/mm/yyyy", font: { name: "Arial", size: 14 }, alignment: center });
-    Object.assign(row.getCell(2), { value: r.galones, numFmt: "0.000", font: arial(), alignment: center });
-    Object.assign(row.getCell(3), { value: `DTE ${r.dte}`, font: arial(), alignment: center });
-    Object.assign(row.getCell(4), { value: r.total_pagado, numFmt: acct, font: arial() });
+    Object.assign(row.getCell(1), { value: i + 1, font: arial(), alignment: center });
+    Object.assign(row.getCell(2), { value: new Date(r.fecha + "T00:00:00Z"), numFmt: "dd/mm/yyyy", font: { name: "Arial", size: 14 }, alignment: center });
+    Object.assign(row.getCell(3), { value: r.galones, numFmt: "0.000", font: arial(), alignment: center });
+    Object.assign(row.getCell(4), { value: `DTE ${r.dte}`, font: arial(), alignment: center });
+    Object.assign(row.getCell(5), { value: r.total_pagado, numFmt: acct, font: arial() });
   });
   const totRow = last + 2;
   for (let r = first; r <= totRow; r++) {
     ws.getRow(r).height = 22;
-    for (let c = 1; c <= 4; c++) ws.getRow(r).getCell(c).border = box;
+    for (let c = 1; c <= 5; c++) ws.getRow(r).getCell(c).border = box;
   }
-  Object.assign(ws.getCell(`B${totRow}`), {
-    value: { formula: `SUM(B${first}:B${last})`, result: totalGal },
+  Object.assign(ws.getCell(`C${totRow}`), {
+    value: { formula: `SUM(C${first}:C${last})`, result: totalGal },
     numFmt: "0.000", font: arial(), alignment: { horizontal: "center" },
   });
-  Object.assign(ws.getCell(`C${totRow}`), { value: "TOTAL", font: arial() });
-  Object.assign(ws.getCell(`D${totRow}`), {
-    value: { formula: `SUM(D${first}:D${last})`, result: total }, numFmt: acct, font: arial(),
+  Object.assign(ws.getCell(`D${totRow}`), { value: "TOTAL", font: arial() });
+  Object.assign(ws.getCell(`E${totRow}`), {
+    value: { formula: `SUM(E${first}:E${last})`, result: total }, numFmt: acct, font: arial(),
   });
 
   const s = totRow + 8;
-  for (const [cell, value] of [[`A${s}`, "_______________"], [`D${s}`, "______________________"], [`A${s + 1}`, "SOLICITADO"], [`D${s + 1}`, "AUTORIZADO"]]) {
+  ws.mergeCells(`A${s}:B${s}`); ws.mergeCells(`A${s + 1}:B${s + 1}`);
+  for (const [cell, value] of [[`A${s}`, "_______________"], [`E${s}`, "______________________"], [`A${s + 1}`, "SOLICITADO"], [`E${s + 1}`, "AUTORIZADO"]]) {
     Object.assign(ws.getCell(cell), { value, font: tnr(), alignment: { horizontal: "center" } });
   }
-  ws.pageSetup.printArea = `A1:D${s + 1}`;
+  ws.pageSetup.printArea = `A1:E${s + 1}`;
 
   saveFile(await wb.xlsx.writeBuffer(), `Memo_Gasolina_${fileMonth(ym)}.xlsx`,
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
@@ -580,9 +583,15 @@ async function generateAll(ym, rows) {
   // Build everything first so a missing invoice stops the run before any download.
   const invoices = await buildInvoicesPdf(rows);
   const memo = await buildMemoPdf(ym, rows);
+  // One PDF to print: the memo, then the invoices in the order of its No. column.
+  const { PDFDocument } = PDFLib;
+  const both = await PDFDocument.create();
+  for (const bytes of [memo, invoices]) {
+    const src = await PDFDocument.load(bytes);
+    for (const page of await both.copyPages(src, src.getPageIndices())) both.addPage(page);
+  }
   await downloadMemo(ym, rows);
-  saveFile(memo, `Memo_Gasolina_${fileMonth(ym)}.pdf`, "application/pdf");
-  saveFile(invoices, `Facturas_Gasolina_${fileMonth(ym)}.pdf`, "application/pdf");
+  saveFile(await both.save(), `Memo_y_Facturas_Gasolina_${fileMonth(ym)}.pdf`, "application/pdf");
 }
 
 /* ---------- Invoices from scans ---------- */
@@ -832,8 +841,9 @@ async function buildMemoPdf(ym, rows) {
   const center = (text, font, size, x, w, y) => page.drawText(text, { x: x + (w - font.widthOfTextAtSize(text, size)) / 2, y, size, font });
   const right = (text, font, size, xr, y) => page.drawText(text, { x: xr - font.widthOfTextAtSize(text, size), y, size, font });
 
-  // Column widths follow the Excel (24, 38, 46, 48) scaled to the page.
-  const L = 40, W = [80, 127, 153, 160], X = [L, L + W[0], L + W[0] + W[1], L + W[0] + W[1] + W[2]], R = L + W.reduce((a, b) => a + b);
+  // Column widths follow the Excel (7, 22, 34, 42, 44) scaled to the page; the first numbers the invoices.
+  const L = 40, W = [26, 76, 118, 146, 154];
+  const X = W.map((_, i) => L + W.slice(0, i).reduce((a, b) => a + b, 0)), R = L + W.reduce((a, b) => a + b);
 
   page.drawRectangle({ x: L, y: 724, width: R - L, height: 34, ...border });
   center("MEMORANDUM", timesBold, 22, L, R - L, 733);
@@ -845,42 +855,43 @@ async function buildMemoPdf(ym, rows) {
   info.forEach(([label, value, font], i) => {
     const y = 690 - i * 20;
     page.drawText(label, { x: L, y, size: 12, font: times });
-    page.drawText(value, { x: X[1] + 4, y, size: 12, font });
+    page.drawText(value, { x: X[2] + 4, y, size: 12, font });
   });
   try {
     const logo = await pdf.embedPng(await fetch("logo-alsasa.png").then((r) => r.arrayBuffer()));
-    page.drawImage(logo, { x: X[2] + 30, y: 655, width: 200, height: 54 });
+    page.drawImage(logo, { x: X[3] + 30, y: 655, width: 200, height: 54 });
   } catch { /* the memo is still valid without the logo */ }
 
   page.drawText("POR:", { x: L, y: 600, size: 12, font: times });
-  page.drawText(amountInWords(total), { x: X[1] + 4, y: 600, size: 12, font: times });
+  page.drawText(amountInWords(total), { x: X[2] + 4, y: 600, size: 12, font: times });
 
   // Table: header, one row per invoice, a blank row and the totals row.
   const rowH = Math.min(18, (560 - 200) / (rows.length + 2));
   let y = 560;
   page.drawRectangle({ x: L, y: y - 20, width: R - L, height: 20, color: rgb(1, 0, 0), ...border });
-  ["Fecha", "No. Galones", "No. CCF", "TOTAL"].forEach((h, i) => {
-    const text = (font) => font.widthOfTextAtSize(h, 12);
-    page.drawText(h, { x: i === 2 ? X[i] + 8 : X[i] + (W[i] - text(arialBold)) / 2, y: y - 15, size: 12, font: arialBold, color: rgb(1, 1, 1) });
+  ["No.", "Fecha", "No. Galones", "No. CCF", "TOTAL"].forEach((h, i) => {
+    const size = i === 0 ? 10 : 12, width = arialBold.widthOfTextAtSize(h, size);
+    page.drawText(h, { x: i === 3 ? X[i] + 8 : X[i] + (W[i] - width) / 2, y: y - 15, size, font: arialBold, color: rgb(1, 1, 1) });
   });
   y -= 20;
   const cells = (yTop) => W.forEach((w, i) => page.drawRectangle({ x: X[i], y: yTop - rowH, width: w, height: rowH, ...border }));
   const textY = (yTop) => yTop - rowH + (rowH - 9) / 2 + 1;
-  for (const r of rows) {
+  rows.forEach((r, i) => {
     cells(y);
     const [yy, mm, dd] = r.fecha.split("-");
-    center(`${dd}/${mm}/${yy}`, arial, 11, X[0], W[0], textY(y));
-    center(r.galones.toFixed(3), arialBold, 10, X[1], W[1], textY(y));
-    center(`DTE ${r.dte}`, arialBold, 10, X[2], W[2], textY(y));
-    page.drawText("$", { x: X[3] + 8, y: textY(y), size: 10, font: arialBold });
+    center(String(i + 1), arialBold, 10, X[0], W[0], textY(y));
+    center(`${dd}/${mm}/${yy}`, arial, 11, X[1], W[1], textY(y));
+    center(r.galones.toFixed(3), arialBold, 10, X[2], W[2], textY(y));
+    center(`DTE ${r.dte}`, arialBold, 10, X[3], W[3], textY(y));
+    page.drawText("$", { x: X[4] + 8, y: textY(y), size: 10, font: arialBold });
     right(r.total_pagado.toFixed(2), arialBold, 10, R - 8, textY(y));
     y -= rowH;
-  }
+  });
   cells(y); y -= rowH;
   cells(y);
-  center(totalGal.toFixed(3), arialBold, 10, X[1], W[1], textY(y));
-  page.drawText("TOTAL", { x: X[2] + 8, y: textY(y), size: 10, font: arialBold });
-  page.drawText("$", { x: X[3] + 8, y: textY(y), size: 10, font: arialBold });
+  center(totalGal.toFixed(3), arialBold, 10, X[2], W[2], textY(y));
+  page.drawText("TOTAL", { x: X[3] + 8, y: textY(y), size: 10, font: arialBold });
+  page.drawText("$", { x: X[4] + 8, y: textY(y), size: 10, font: arialBold });
   right(total.toFixed(2), arialBold, 10, R - 8, textY(y));
   y -= rowH;
 
