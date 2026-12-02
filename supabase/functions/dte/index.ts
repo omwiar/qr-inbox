@@ -6,7 +6,7 @@ import { createClient } from "npm:@supabase/supabase-js@2.45.4";
 
 const OWNER_EMAIL = "omwiar@gmail.com";
 // Only these issuers can be fetched, so the function is not an open proxy.
-const ALLOWED_HOSTS = new Set(["certificador.infile.com.sv", "216.184.103.211:8080"]);
+const ALLOWED_HOSTS = new Set(["certificador.infile.com.sv", "216.184.103.211:8080", "sistemasenlanube.com"]);
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -29,6 +29,13 @@ async function documentUrl(raw: string, kind: "pdf" | "json"): Promise<URL> {
   if (u.host === "certificador.infile.com.sv") {
     u.searchParams.set("formato", kind);
     return u;
+  }
+  // Puma (sistemasenlanube.com): the landing page builds the download URL in JavaScript.
+  const puma = u.pathname.match(/^(.*)\/public\/descargaDTE\/([0-9a-f-]{36})\/?$/i);
+  if (puma) {
+    const target = new URL(`${puma[1]}/public/DTE/download${kind.toUpperCase()}`, u);
+    target.searchParams.set("codigoGeneracion", puma[2]);
+    return target;
   }
   const html = await (await fetch(u, { signal: AbortSignal.timeout(20000) })).text();
   for (const m of html.matchAll(/href\s*=\s*"([^"]+)"/gi)) {
